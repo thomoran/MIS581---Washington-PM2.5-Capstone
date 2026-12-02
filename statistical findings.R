@@ -640,3 +640,163 @@ model_trend_consistent <- lmer(
 )
 
 summary(model_trend_consistent)
+
+
+#Testing for autocorrelation between daily measurements
+#Load packages
+library(lme4)
+library(dplyr)
+library(ggplot2)
+
+#Fit the original seasonal model
+seasonal_model <- lmer(
+  `Daily Mean PM2.5 Concentration` ~
+    Season + Year_Factor + (1 | Site_POC),
+  data = model_df,
+  REML = FALSE
+)
+
+#Add conditional residuals to the dataset
+model_df$residuals <- residuals(seasonal_model)
+
+#Sort observations by monitoring unit and date
+acf_data <- model_df %>%
+  arrange(Site_POC, Date)
+
+#Selecting a monitoring location with a substantial amount of data
+#and examining residual autocorrelation.
+example_site <- acf_data %>%
+  count(Site_POC, sort = TRUE) %>%
+  slice(1) %>%
+  pull(Site_POC)
+
+#Extract observations from that monitoring unit
+site_data <- acf_data %>%
+  filter(Site_POC == example_site) %>%
+  arrange(Date)
+
+#Calculate residual ACF
+acf(
+  site_data$residuals,
+  lag.max = 30,
+  main = paste("Residual ACF:", example_site)
+)
+
+#Identify consecutive-day residual pairs
+lag1_data <- site_data %>%
+  mutate(
+    Previous_Date = lag(Date),
+    Previous_Residual = lag(residuals),
+    Days_Between = as.numeric(Date - Previous_Date)
+  ) %>%
+  filter(Days_Between == 1)
+
+#Calculate lag-1 residual correlation
+cor(
+  lag1_data$residuals,
+  lag1_data$Previous_Residual,
+  use = "complete.obs"
+)
+
+
+
+#Fitting a model that account for autocorrelation
+library(nlme)
+library(dplyr)
+#Extract residuals from the original seasonal model
+model_residuals <- residuals(model_season)
+
+#Check the residuals
+summary(model_residuals)
+
+# Add residuals to the original dataset
+residual_data <- model_df %>%
+  mutate(Residual = model_residuals) %>%
+  arrange(Site_POC, Date)
+
+#Calculate correlation between consecutive calendar days
+lag1_data <- residual_data %>%
+  group_by(Site_POC) %>%
+  mutate(
+    Previous_Date = lag(Date),
+    Previous_Residual = lag(Residual),
+    Days_Between = as.numeric(Date - Previous_Date)
+  ) %>%
+  filter(Days_Between == 1) %>%
+  ungroup()
+
+#Calculate lag-1 residual autocorrelation
+cor(
+  lag1_data$Residual,
+  lag1_data$Previous_Residual,
+  use = "complete.obs"
+)
+
+#Checking if residuals were matched correctly to original observations
+nrow(model_df)
+length(model_residuals)
+nrow(lag1_data)
+
+#Checking if relationship weakens as the number of days between measurements increases
+lag_correlations <- residual_data %>%
+  group_by(Site_POC) %>%
+  arrange(Date, .by_group = TRUE) %>%
+  mutate(
+    Lag1 = lag(Residual),
+    Lag2 = lag(Residual, 2),
+    Lag3 = lag(Residual, 3),
+    Lag7 = lag(Residual, 7),
+    Gap1 = as.numeric(Date - lag(Date)),
+    Gap2 = as.numeric(Date - lag(Date, 2)),
+    Gap3 = as.numeric(Date - lag(Date, 3)),
+    Gap7 = as.numeric(Date - lag(Date, 7))
+  ) %>%
+  ungroup()
+
+c(
+  Lag1 = cor(lag_correlations$Residual[lag_correlations$Gap1 == 1],
+             lag_correlations$Lag1[lag_correlations$Gap1 == 1],
+             use = "complete.obs"),
+  Lag2 = cor(lag_correlations$Residual[lag_correlations$Gap2 == 2],
+             lag_correlations$Lag2[lag_correlations$Gap2 == 2],
+             use = "complete.obs"),
+  Lag3 = cor(lag_correlations$Residual[lag_correlations$Gap3 == 3],
+             lag_correlations$Lag3[lag_correlations$Gap3 == 3],
+             use = "complete.obs"),
+  Lag7 = cor(lag_correlations$Residual[lag_correlations$Gap7 == 7],
+             lag_correlations$Lag7[lag_correlations$Gap7 == 7],
+             use = "complete.obs")
+)
+
+#Identify monitoring unit with the most observations
+site_counts <- residual_data %>%
+  count(Site_POC, sort = TRUE)
+
+head(site_counts, 10)
+
+
+selected_site <- residual_data %>%
+  filter(Site_POC == "530450007.4") %>%
+  arrange(Date)
+
+# Check date range and number of observations
+summary(selected_site$Date)
+
+nrow(selected_site)
+
+#Check consecutive-day reporting
+sum(as.numeric(diff(selected_site$Date)) == 1)
+
+#Creating autocorrelation plot
+#Extract residuals from selected monitoring unit
+site_residuals <- selected_site$Residual
+
+#Create autocorrelation plot
+acf(
+  site_residuals,
+  lag.max = 30,
+  main = "Autocorrelation of Daily PM2.5 Model Residuals",
+  xlab = "Lag (Days)",
+  ylab = "Autocorrelation"
+)
+ 
